@@ -319,7 +319,7 @@ class FireTVClient:
                 try:
                     await asyncio.sleep(ERROR_OS_WAIT)
                     _LOG.info("[%s] Retrying command after WiFi stabilization", self._device_address)
-                    result = await command_func()
+                    result = await command_func(**send_params)
                     self._update_command_time()
                     return result
 
