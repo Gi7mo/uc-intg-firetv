@@ -77,13 +77,6 @@ class FireTVClient:
             )
             _LOG.debug(f"HTTP session created for {self.host}:{self.port}")
 
-    async def _recreate_session(self):
-        _LOG.debug("Recreating HTTP session...")
-        if self.session and not self.session.closed:
-            await self.session.close()
-        self.session = None
-        await self._ensure_session()
-
     async def close(self):
         if self.session and not self.session.closed:
             await self.session.close()
@@ -205,15 +198,12 @@ class FireTVClient:
 
             except asyncio.TimeoutError:
                 _LOG.warning(f"⏱️ Connection timeout to {self.host}:{self.port} (attempt {attempt}/{max_retries})")
-                await self._recreate_session()
 
             except (aiohttp.ClientConnectorError, aiohttp.ServerDisconnectedError) as e:
                 _LOG.warning(f"❌️ Connection failed to {self.host}:{self.port} (attempt {attempt}/{max_retries}): {str(e)}")
-                await self._recreate_session()
 
             except Exception as e:
                 _LOG.warning(f"❌️ Unexpected error (attempt {attempt}/{max_retries}): {str(e)}")
-                await self._recreate_session()
 
             if attempt < max_retries:
                 _LOG.info(f"⏳ Waiting {retry_delay} seconds before retry...")
