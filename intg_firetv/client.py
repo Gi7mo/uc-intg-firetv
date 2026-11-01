@@ -9,6 +9,7 @@ import asyncio
 import logging
 import ssl
 import time
+from itertools import count
 from typing import Optional
 
 import aiohttp
@@ -21,6 +22,8 @@ from intg_firetv.commandcontext import get_context
 _LOG = logging.getLogger(__name__)
 
 ERROR_OS_WAIT = 0.5
+RETRY_INTERVAL = 0.25
+RETRY_WINDOW = 3.0
 
 
 class TokenInvalidError(Exception):
@@ -39,6 +42,7 @@ class FireTVClient:
         self._device_address = f"{host}:{port}"
         self._long_press_timeout: float = long_press_timeout/1000
         self._long_press_timer = AsyncDebounceTimer(self._long_press_timeout)
+        self._wake_task: Optional[asyncio.Task] = None
 
         # Use HTTP only for localhost/simulator testing
         # Real Fire TV devices always use HTTPS on port 8080
@@ -269,14 +273,14 @@ class FireTVClient:
         command_ctx = get_context()
         await self._send_command_with_retry(self._send_command, command_ctx.command, **send_params)
 
-    async def _send_command_with_retry(self, command_func, command_name: str, max_retries: int = 2, **send_params):
+    async def _send_command_with_retry(self, command_func, command_name: str, **send_params):
         start = time.monotonic()
         if self._should_wake_device():
             await self.wake_up()
             await asyncio.sleep(0.5)
             await self._recreate_session()
 
-        for attempt in range(1, max_retries + 1):
+        for attempt in count(1):
             try:
                 _LOG.debug(f"Sending command {command_name}, attempt {attempt}, params {send_params}")
                 result = await command_func( **send_params )
@@ -287,43 +291,20 @@ class FireTVClient:
             except TokenInvalidError:
                 raise
 
-            except (aiohttp.ClientConnectorError, aiohttp.ServerDisconnectedError) as e:
-                _LOG.warning(f"Connection error on {command_name} (attempt {attempt}/{max_retries}): {e}")
-
-                if attempt < max_retries:
-                    _LOG.info(f"Attempting wake and retry for {command_name}...")
-                    await self.wake_up()
-                    await asyncio.sleep(2)
-                    await self._recreate_session()
-                else:
-                    _LOG.error(f"❌ {command_name} failed after {max_retries} attempts")
-                    raise
-
-            except ClientOSError as ex:
-                _LOG.warning(
-                    "[%s] OS error detected (WiFi not ready after wake), waiting %ss before retry",
-                    self._device_address,
-                    ERROR_OS_WAIT
-                )
-
-                try:
-                    await asyncio.sleep(ERROR_OS_WAIT)
-                    _LOG.info("[%s] Retrying command after WiFi stabilization", self._device_address)
-                    result = await command_func(**send_params)
-                    self._update_command_time()
-                    return result
-
-                except Exception as retry_ex:
-                    _LOG.error(
-                        "[%s] Command failed even after WiFi wait period: %s",
-                        self._device_address,
-                        retry_ex
-                    )
-                    raise
-
-            except (ServerTimeoutError, ClientConnectionError) as ex:
+            except ServerTimeoutError as ex:
                 _LOG.error("[%s] Network error during command: %s", self._device_address, ex)
                 raise
+
+            except ClientConnectionError as e:
+                _LOG.warning(f"Connection error on {command_name} (attempt {attempt}): {e}")
+
+                if time.monotonic() - start >= RETRY_WINDOW:
+                    _LOG.error(f"❌ {command_name} failed after {attempt} attempts")
+                    raise
+                if attempt == 2:
+                    self._wake_task = asyncio.create_task(self.wake_up())
+                if attempt > 1:
+                    await asyncio.sleep(RETRY_INTERVAL)
 
             except Exception as e:
                 _LOG.error(f"Unexpected error in {command_name}: {e}")
