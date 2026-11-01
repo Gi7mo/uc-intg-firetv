@@ -27,6 +27,7 @@ STATE = {
     # Queued per request: "drop", "reset", a delay in seconds (float) or an HTTP status (int)
     "faults": [],
     "requests": [],
+    "keys": [],
 }
 
 
@@ -129,6 +130,8 @@ async def handle_navigation_command(request):
         return web.Response(status=401)
 
     _LOG.info(f"Navigation command: {action}")
+    data = await request.json()
+    STATE["keys"].append((action, data.get("keyActionType")))
     return web.Response(status=200)
 
 
