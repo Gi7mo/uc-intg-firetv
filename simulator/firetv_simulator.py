@@ -8,6 +8,8 @@ This file remains local only - not pushed to repository.
 
 import asyncio
 import logging
+import socket
+import struct
 from aiohttp import web
 import secrets
 
@@ -22,7 +24,32 @@ STATE = {
     "pin_request_active": False,
     "current_pin": None,
     "authenticated_tokens": {},
+    # Queued per request: "drop", "reset", a delay in seconds (float) or an HTTP status (int)
+    "faults": [],
+    "requests": [],
 }
+
+
+@web.middleware
+async def fault_middleware(request, handler):
+    """Record the request and apply the next queued fault."""
+    STATE["requests"].append(request.path_qs)
+    fault = STATE["faults"].pop(0) if STATE["faults"] else None
+
+    if fault == "reset":
+        sock = request.transport.get_extra_info("socket")
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        request.transport.abort()
+        return web.Response()
+    if fault == "drop":
+        request.transport.close()
+        return web.Response()
+    if isinstance(fault, float):
+        await asyncio.sleep(fault)
+    elif isinstance(fault, int):
+        return web.Response(status=fault)
+
+    return await handler(request)
 
 
 async def handle_root(request):
@@ -133,9 +160,9 @@ async def handle_app_launch(request):
     return web.Response(status=200)
 
 
-async def main():
-    """Start the Fire TV simulator."""
-    app = web.Application()
+def create_app():
+    """Create the simulator application."""
+    app = web.Application(middlewares=[fault_middleware])
 
     # Routes
     app.router.add_get("/", handle_root)
@@ -145,6 +172,12 @@ async def main():
     app.router.add_post("/v1/FireTV", handle_navigation_command)
     app.router.add_post("/v1/media", handle_media_command)
     app.router.add_post("/v1/FireTV/app/{package:.*}", handle_app_launch)
+    return app
+
+
+async def main():
+    """Start the Fire TV simulator."""
+    app = create_app()
 
     _LOG.info("=" * 60)
     _LOG.info("FIRE TV SIMULATOR STARTING")

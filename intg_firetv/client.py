@@ -8,6 +8,7 @@ Fire TV REST API Client Implementation.
 import asyncio
 import logging
 import ssl
+import time
 from typing import Optional
 
 import aiohttp
@@ -268,6 +269,7 @@ class FireTVClient:
         await self._send_command_with_retry(self._send_command, command_ctx.command, **send_params)
 
     async def _send_command_with_retry(self, command_func, command_name: str, max_retries: int = 2, **send_params):
+        start = time.monotonic()
         if self._should_wake_device():
             await self.wake_up()
             await asyncio.sleep(0.5)
@@ -278,6 +280,7 @@ class FireTVClient:
                 _LOG.debug(f"Sending command {command_name}, attempt {attempt}, params {send_params}")
                 result = await command_func( **send_params )
                 self._update_command_time()
+                _LOG.info(f"⏱️ {command_name}: {(time.monotonic() - start) * 1000:.0f} ms, attempt {attempt}")
                 return result
 
             except aiohttp.ClientResponseError as e:
