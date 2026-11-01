@@ -13,7 +13,6 @@ from itertools import count
 from typing import Optional
 
 import aiohttp
-from aiohttp import ClientOSError
 from aiohttp.client_exceptions import ServerTimeoutError, ClientConnectionError
 import certifi
 from intg_firetv.helper import AsyncDebounceTimer
@@ -21,7 +20,7 @@ from intg_firetv.commandcontext import get_context
 
 _LOG = logging.getLogger(__name__)
 
-ERROR_OS_WAIT = 0.5
+WAKE_TIMEOUT = 3.0
 RETRY_INTERVAL = 0.25
 RETRY_WINDOW = 3.0
 
@@ -37,8 +36,6 @@ class FireTVClient:
         self.token = token
         self.api_key = "0987654321"
         self.session: Optional[aiohttp.ClientSession] = None
-        self._last_command_time: float = 0
-        self._wake_timeout: float = 5 * 60
         self._device_address = f"{host}:{port}"
         self._long_press_timeout: float = long_press_timeout/1000
         self._long_press_timer = AsyncDebounceTimer(self._long_press_timeout)
@@ -104,27 +101,6 @@ class FireTVClient:
 
         return headers
 
-    def _should_wake_device(self) -> bool:
-        import time
-        current_time = time.time()
-        time_since_last_command = current_time - self._last_command_time
-
-        should_wake = (self._last_command_time == 0 or
-                      time_since_last_command > self._wake_timeout)
-
-        if should_wake:
-            _LOG.info(f"Device idle for {time_since_last_command:.0f}s - waking before command")
-
-        return should_wake
-
-    def _update_command_time(self):
-        import time
-        self._last_command_time = time.time()
-
-    def keep_alive(self):
-        """Update command time to prevent wake timeout during active polling."""
-        self._update_command_time()
-
     async def wake_up(self) -> bool:
         await self._ensure_session()
 
@@ -139,7 +115,7 @@ class FireTVClient:
                     "Content-Type": "text/plain; charset=utf-8",
                     "Content-Length": "0"
                 },
-                timeout=aiohttp.ClientTimeout(total=30)
+                timeout=aiohttp.ClientTimeout(total=WAKE_TIMEOUT)
             ) as response:
                 if response.status in [200, 201, 204]:
                     _LOG.info(f"✅ Wake-up successful: {response.status}")
@@ -148,32 +124,9 @@ class FireTVClient:
                     _LOG.debug(f"Wake-up returned status: {response.status} (device may already be awake)")
                     return True
 
-        except ClientOSError as ex:
-            _LOG.warning("[%s] OS error during wake-up (WiFi not ready), waiting %ss", self._device_address, ERROR_OS_WAIT)
-            try:
-                await asyncio.sleep(ERROR_OS_WAIT)
-                _LOG.info("[%s] Retrying wake-up after WiFi stabilization", self._device_address)
-                async with self.session.post(
-                    self._wake_url,
-                    headers={
-                        "User-Agent": "okhttp/4.10.0",
-                        "Content-Type": "text/plain; charset=utf-8",
-                        "Content-Length": "0"
-                    },
-                    timeout=aiohttp.ClientTimeout(total=30)
-                ) as response:
-                    return response.status in [200, 201, 204]
-            except Exception as retry_ex:
-                _LOG.debug(f"Wake-up retry failed (device may already be awake): {retry_ex}")
-                return True
-
-        except asyncio.TimeoutError:
-            _LOG.debug("Wake-up timeout (device may already be awake)")
-            return True
-
         except Exception as e:
-            _LOG.debug(f"Wake-up error (device may already be awake): {e}")
-            return True
+            _LOG.warning(f"Wake-up failed: {e!r}")
+            return False
 
     async def request_pin(self, friendly_name: str = "UC Remote") -> bool:
         await self._ensure_session()
@@ -275,16 +228,10 @@ class FireTVClient:
 
     async def _send_command_with_retry(self, command_func, command_name: str, **send_params):
         start = time.monotonic()
-        if self._should_wake_device():
-            await self.wake_up()
-            await asyncio.sleep(0.5)
-            await self._recreate_session()
-
         for attempt in count(1):
             try:
                 _LOG.debug(f"Sending command {command_name}, attempt {attempt}, params {send_params}")
                 result = await command_func( **send_params )
-                self._update_command_time()
                 _LOG.info(f"⏱️ {command_name}: {(time.monotonic() - start) * 1000:.0f} ms, attempt {attempt}")
                 return result
 
